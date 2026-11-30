@@ -229,7 +229,7 @@ list_claude_plugins() {
             echo "  ${RED}Config dir not found: $dir${RESET}" >&2
             continue
         fi
-        claude_in "$dir" plugin list --json 2>/dev/null | jq -r '.[].id'
+        claude_in "$dir" plugin list --json 2>/dev/null | jq -r '.[].id | select(endswith("@builtin") | not)'
     done | sort -u | show_reasons claude-plugin
 }
 
