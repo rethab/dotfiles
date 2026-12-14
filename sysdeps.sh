@@ -229,7 +229,7 @@ list_claude_plugins() {
             echo "  ${RED}Config dir not found: $dir${RESET}" >&2
             continue
         fi
-        claude_in "$dir" plugin list --json 2>/dev/null | jq -r '.[].id | select(endswith("@builtin") | not)'
+        claude_in "$dir" plugin list --json 2>/dev/null | jq -r '.[] | select(.scope != "synced") | .id | select(endswith("@builtin") | not)'
     done | sort -u | show_reasons claude-plugin
 }
 
@@ -238,6 +238,10 @@ list_claude_plugins() {
 # non-zero themselves on failure.
 
 upgrade_brew() {
+    # Use rethab's token regardless of which gh account is currently active
+    local -x HOMEBREW_GITHUB_API_TOKEN
+    HOMEBREW_GITHUB_API_TOKEN=$(gh auth token --user rethab 2>/dev/null)
+
     local untrusted
     untrusted=$(brew tap-info --json --installed 2>/dev/null \
         | jq -r '.[] | select(.official == false and .trusted == false) | .name')
@@ -354,9 +358,10 @@ upgrade_claude_plugins_in() {
         return 1
     fi
 
-    # Session-scoped plugins are local mods loaded from disk, and @builtin ones ship
-    # inside Claude Code (updated by `claude update`); `plugin update` can't find either.
-    plugin_json=$(jq '[.[] | select(.enabled and .scope != "session" and (.id | endswith("@builtin") | not))]' <<< "$plugin_json")
+    # Session-scoped plugins are local mods loaded from disk, synced ones are skills
+    # Claude Code syncs from claude.ai, and @builtin ones ship inside Claude Code
+    # (updated by `claude update`); `plugin update` can't handle any of them.
+    plugin_json=$(jq '[.[] | select(.enabled and .scope != "session" and .scope != "synced" and (.id | endswith("@builtin") | not))]' <<< "$plugin_json")
 
     echo "  Updating $(jq 'length' <<< "$plugin_json") enabled plugin(s) in $label..."
     while IFS=$'\t' read -r plugin_id plugin_scope; do
