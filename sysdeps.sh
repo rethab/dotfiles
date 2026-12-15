@@ -2,7 +2,13 @@
 
 # System Dependencies Manager
 # Lists installed packages across all package managers with the reason they
-# were installed (from ~/.sysdeps-reasons), and upgrades all of them.
+# were installed, and upgrades all of them.
+#
+# Everything brew bundle can track (taps, formulae, casks, Mac App Store, Go
+# and npm packages) lives in a local Brewfile, with the reason as a comment
+# after each entry; anything installed but missing from it is reported. The
+# rest (gh extensions, Claude plugins, custom installs) takes its reasons from
+# ~/.sysdeps-reasons.
 #
 # Adding a package manager: write a list_* and/or upgrade_* function and
 # register it in LIST_STEPS / UPGRADE_STEPS.
@@ -12,6 +18,8 @@
 # stay out of this repo.
 
 REASONS_FILE="$HOME/.sysdeps-reasons"
+# Where `brew bundle --global` looks when ~/.homebrew exists
+BREWFILE="$HOME/.homebrew/Brewfile"
 CLAUDE_DIRS_FILE="$HOME/.sysdeps-claude-config-dirs"
 TIMESTAMP_FILE="$HOME/.sysdeps-last-upgrade"
 MAX_AGE_DAYS=7
@@ -28,13 +36,11 @@ set -e
 typeset -A REASONS
 FAILED_STEPS=()
 MISSING_REASONS=()
+UNTRACKED=()
 
 LIST_STEPS=(
-    'Brew Regular'         list_brew
-    'Brew Casks'           list_brew_casks
-    'Brew Trusted'         list_brew_trusted
-    'Mac App Store'        list_mas
-    'NPM'                  list_npm
+    'Brewfile'             list_brewfile
+    'Brewfile Drift'       list_brewfile_drift
     'gh Extensions'        list_gh_extensions
     'Custom'               list_custom
     'Claude Code Plugins'  list_claude_plugins
@@ -47,6 +53,7 @@ UPGRADE_STEPS=(
     'Java'                 upgrade_java
     'nvm'                  upgrade_node
     'NPM'                  upgrade_npm
+    'Go Tools'             upgrade_go_tools
     'gh Extensions'        upgrade_gh_extensions
     'Claude Code'          upgrade_claude
     'Claude Code Plugins'  upgrade_claude_plugins
@@ -77,14 +84,12 @@ ensure_reasons_file() {
         echo
         cat > "$REASONS_FILE" << 'EOF'
 # System dependencies reasons file
+# Brew, Mac App Store, Go and npm packages go in the Brewfile instead
 # Format: tool:package_name:reason
 # Examples:
-# brew:git:Version control system for development
-# brew-cask:docker:Container development and deployment
-# npm:typescript:Static typing for JavaScript projects
 # gh-ext:github/gh-stack:Stacked PRs from the gh cli
-# mas:Keynote:Presentation software for work presentations
 # custom:app-name:Manually installed applications not managed by package managers
+# claude-plugin:name@marketplace:What the plugin is for
 EOF
         echo "Created $REASONS_FILE"
     else
@@ -105,21 +110,26 @@ load_reasons() {
     done < "$REASONS_FILE"
 }
 
-# Reads package names from stdin, one per line, and records those without a
-# reason in MISSING_REASONS
+# Records entries without a reason in MISSING_REASONS, under the given key
+show_entry() {
+    local label="$1" reason="$2" key="$3"
+
+    if [[ -n "$reason" ]]; then
+        printf "  %-42s - %s\n" "$label" "$reason"
+    else
+        printf "  %-42s - %sWARNING: No reason specified%s\n" "$label" "$YELLOW" "$RESET"
+        MISSING_REASONS+=("$key")
+    fi
+}
+
+# Reads package names from stdin, one per line
 show_reasons() {
-    local tool="$1" package reason found=false
+    local tool="$1" package found=false
 
     while IFS= read -r package; do
         if [[ -n "$package" ]]; then
             found=true
-            reason=${REASONS[$tool:$package]}
-            if [[ -n "$reason" ]]; then
-                printf "  %-30s - %s\n" "$package" "$reason"
-            else
-                printf "  %-30s - %sWARNING: No reason specified%s\n" "$package" "$YELLOW" "$RESET"
-                MISSING_REASONS+=("$tool:$package")
-            fi
+            show_entry "$package" "${REASONS[$tool:$package]}" "$tool:$package"
         fi
     done
 
@@ -172,36 +182,60 @@ run_steps() {
 
 # --- list -------------------------------------------------------------------
 
-list_brew() {
-    brew ls --installed-on-request | show_reasons brew
+list_brewfile() {
+    if [[ ! -f "$BREWFILE" ]]; then
+        echo "  ${RED}No Brewfile at $BREWFILE${RESET}"
+        return 1
+    fi
+
+    local line
+    while IFS= read -r line; do
+        [[ "$line" =~ '^([a-z]+) "([^"]+)"[^#]*(#[[:space:]]*(.*))?$' ]] || continue
+        show_entry "${match[1]} ${match[2]}" "${match[4]}" "Brewfile: ${match[1]} ${match[2]}"
+    done < "$BREWFILE"
 }
 
-list_brew_casks() {
-    brew ls --casks -1 | show_reasons brew-cask
-}
-
-list_brew_trusted() {
+# Records findings in UNTRACKED
+list_brewfile_drift() {
     require jq || return 0
-    brew trust --json v1 2>/dev/null \
-        | jq -r '[.taps[], .formulae[], .casks[], .commands[]] | .[]' \
-        | show_reasons brew-trust
-}
+    [[ -f "$BREWFILE" ]] || return 0
 
-list_mas() {
-    require mas || return 0
-    # mas list prints "ID   Name   (Version)"
-    mas list 2>/dev/null \
-        | sed -E 's/^[[:space:]]*[0-9]+[[:space:]]+([^(]+)\([^)]+\)$/\1/; s/[[:space:]]+$//' \
-        | show_reasons mas
-}
+    local -a found trusted kept
+    local item
 
-list_npm() {
-    require npm || return 0
-    # Skip the prefix dir and the packages bundled with Node
-    npm ls --global --parseable --depth=0 2>/dev/null \
-        | sed 's|.*/||' \
-        | grep -vxE 'lib|npm|corepack' \
-        | show_reasons npm
+    # Without --force, cleanup only reports what it would remove. Its headings
+    # are followed by one package per line; the `brew cleanup` part is skipped.
+    found=(${(f)"$(brew bundle cleanup --file="$BREWFILE" 2>/dev/null | awk '
+        /^Would untap:/                          { t = "tap"; next }
+        /^Would uninstall formulae:/             { t = "brew"; next }
+        /^Would uninstall casks:/                { t = "cask"; next }
+        /^Would uninstall Mac App Store apps:/   { t = "mas"; next }
+        /^Would uninstall Go packages:/          { t = "go"; next }
+        /^Would uninstall npm packages:/         { t = "npm"; next }
+        /^Would uninstall .*:$/                  { t = $0; sub(/^Would uninstall /, "", t); sub(/:$/, "", t); next }
+        /^(Would|Run) /                          { t = ""; next }
+        t != "" && NF                            { print t " " $0 ": installed but not in Brewfile" }
+    ')"})
+
+    # check reports unmet entries on stderr
+    found+=(${(f)"$(brew bundle check --file="$BREWFILE" --no-upgrade --verbose 2>&1 \
+        | sed -nE 's/^→ (.*)\.$/\1 (in Brewfile)/p')"})
+
+    trusted=(${(f)"$(brew trust --json v1 2>/dev/null \
+        | jq -r '[.taps[], .formulae[], .casks[], .commands[]] | .[]')"})
+    kept=(${(f)"$(sed -nE 's/^[a-z]+ "([^"]+)".*trusted: true.*/\1/p' "$BREWFILE")"})
+    for item in ${trusted:|kept}; do
+        found+=("$item: trusted but not marked trusted in Brewfile")
+    done
+
+    if (( ! ${#found} )); then
+        echo "  None"
+        return 0
+    fi
+    for item in "${found[@]}"; do
+        echo "  ${YELLOW}WARNING: $item${RESET}"
+    done
+    UNTRACKED+=("${found[@]}")
 }
 
 list_gh_extensions() {
@@ -322,6 +356,24 @@ upgrade_npm() {
     npm update -g
 }
 
+# brew bundle can't tell whether Go packages are outdated, so reinstall each
+# one from the Brewfile at its latest version
+upgrade_go_tools() {
+    require go || return 0
+    [[ -f "$BREWFILE" ]] || return 0
+
+    local pkg failed=false
+    for pkg in ${(f)"$(sed -nE 's/^go "([^"]+)".*/\1/p' "$BREWFILE")"}; do
+        echo "  Installing $pkg@latest..."
+        if ! go install "$pkg@latest"; then
+            echo "  ERROR: go install failed for $pkg"
+            failed=true
+        fi
+    done
+
+    [[ "$failed" == false ]]
+}
+
 upgrade_gh_extensions() {
     require gh || return 0
     gh extension upgrade --all
@@ -384,8 +436,7 @@ cmd_list() {
     run_steps "${LIST_STEPS[@]}" || true
 }
 
-# Silent unless some package has no reason, in which case it prints the
-# missing keys in the format of the reasons file
+# Silent unless some package has no reason or the Brewfile is out of sync
 cmd_check_reasons() {
     local title fn
 
@@ -396,8 +447,14 @@ cmd_check_reasons() {
 
     if (( ${#MISSING_REASONS} )); then
         echo
-        echo "${YELLOW}No reason specified in $REASONS_FILE for:${RESET}"
+        echo "${YELLOW}No reason specified for:${RESET}"
         printf '  %s\n' "${MISSING_REASONS[@]}"
+    fi
+
+    if (( ${#UNTRACKED} )); then
+        echo
+        echo "${YELLOW}Brewfile ($BREWFILE) is out of sync:${RESET}"
+        printf '  %s\n' "${UNTRACKED[@]}"
     fi
 }
 
