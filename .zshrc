@@ -75,4 +75,3 @@ if (( $+functions[sdkman_auto_env] )); then
   }
   add-zsh-hook chpwd sdkman_env_from_sdkmanrc
 fi
-export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
