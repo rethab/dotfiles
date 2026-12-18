@@ -455,6 +455,17 @@ cmd_check_reasons() {
         echo
         echo "${YELLOW}Brewfile ($BREWFILE) is out of sync:${RESET}"
         printf '  %s\n' "${UNTRACKED[@]}"
+        if (( ${#${(M)UNTRACKED:#*"(in Brewfile)"}} )); then
+            echo "  Install what is missing: brew bundle install --file=\"$BREWFILE\" --no-upgrade"
+            echo "  Or delete its line from the Brewfile if you no longer want it"
+        fi
+        if (( ${#${(M)UNTRACKED:#*": installed but not in Brewfile"}} )); then
+            echo "  Add it to the Brewfile with a reason comment, or uninstall every unlisted package:"
+            echo "    brew bundle cleanup --file=\"$BREWFILE\" --force"
+        fi
+        if (( ${#${(M)UNTRACKED:#*": trusted but not marked trusted in Brewfile"}} )); then
+            echo "  Add 'trusted: true' to its entry in the Brewfile"
+        fi
     fi
 }
 
