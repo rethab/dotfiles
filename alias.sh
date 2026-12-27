@@ -84,6 +84,11 @@ _claude_ensure_otel() {
   fi
   mkdir -p "$CLAUDE_OTEL_DATA_DIR" || return 1
 
+  if ! docker ps >/dev/null 2>&1; then
+    echo "c: docker is not reachable." >&2
+    return 1
+  fi
+
   if docker ps --format '{{.Names}}' | grep -qx "$name"; then
     return 0
   elif docker ps -a --format '{{.Names}}' | grep -qx "$name"; then
@@ -113,23 +118,28 @@ c() {
   if [ "$1" != "agents" ] && [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
     set -- -- "$*"
   fi
-  _claude_ensure_otel || return 1
-  export CLAUDE_CODE_ENABLE_TELEMETRY=1
-  export OTEL_METRICS_EXPORTER=otlp
-  export OTEL_LOGS_EXPORTER=otlp
-  export OTEL_TRACES_EXPORTER=otlp
-  export CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1
-  export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
-  export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
-  export OTEL_LOG_USER_PROMPTS=1
-  export OTEL_LOG_ASSISTANT_RESPONSES=1
-  export OTEL_LOG_TOOL_DETAILS=1
-  export OTEL_LOG_TOOL_CONTENT=1
-  export OTEL_LOG_RAW_API_BODIES=1
-  export OTEL_METRICS_INCLUDE_VERSION=true
-  export OTEL_METRICS_INCLUDE_ENTRYPOINT=true
-  export OTEL_METRICS_INCLUDE_SESSION_ID=true
-  export OTEL_METRICS_INCLUDE_ACCOUNT_UUID=true
+  if _claude_ensure_otel; then
+    export CLAUDE_CODE_ENABLE_TELEMETRY=1
+    export OTEL_METRICS_EXPORTER=otlp
+    export OTEL_LOGS_EXPORTER=otlp
+    export OTEL_TRACES_EXPORTER=otlp
+    export CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1
+    export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+    export OTEL_LOG_USER_PROMPTS=1
+    export OTEL_LOG_ASSISTANT_RESPONSES=1
+    export OTEL_LOG_TOOL_DETAILS=1
+    export OTEL_LOG_TOOL_CONTENT=1
+    export OTEL_LOG_RAW_API_BODIES=1
+    export OTEL_METRICS_INCLUDE_VERSION=true
+    export OTEL_METRICS_INCLUDE_ENTRYPOINT=true
+    export OTEL_METRICS_INCLUDE_SESSION_ID=true
+    export OTEL_METRICS_INCLUDE_ACCOUNT_UUID=true
+  else
+    echo "c: starting without telemetry." >&2
+    # An earlier `c` in this shell may have exported 1.
+    export CLAUDE_CODE_ENABLE_TELEMETRY=0
+  fi
   local add_dir="$(_claude_find_parent_claude_md)"
   local settings_file="$(_claude_find_parent_settings)"
   local mcp_config="$(_claude_find_parent_mcp_config)"
