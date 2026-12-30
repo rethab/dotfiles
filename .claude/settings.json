@@ -107,6 +107,7 @@
     ]
   },
   "effortLevel": "high",
+  "promptSuggestionEnabled": false,
   "awaySummaryEnabled": false,
   "tui": "fullscreen",
   "voice": {
@@ -117,6 +118,7 @@
   "skipWorkflowUsageWarning": true,
   "theme": "auto",
   "editorMode": "vim",
+  "autoCompactEnabled": true,
   "agentPushNotifEnabled": true,
   "skipAutoPermissionPrompt": true,
   "voiceEnabled": true,
@@ -130,6 +132,5 @@
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
       ]
     }
-  },
-  "promptSuggestionEnabled": false
+  }
 }
